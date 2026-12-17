@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>给 eily 加密秘密</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 36rem; padding: 0 1rem; line-height: 1.5; }
+  label { display: block; margin-top: 1rem; font-weight: 600; }
+  input, textarea { width: 100%; box-sizing: border-box; margin-top: .25rem; padding: .5rem; font: inherit; }
+  button { margin-top: 1rem; padding: .5rem 1rem; font: inherit; cursor: pointer; }
+  #out { white-space: pre-wrap; word-break: break-all; background: #f4f4f4; padding: 1rem; margin-top: 1rem; }
+  .note { color: #555; font-size: .9rem; }
+</style>
+</head>
+<body>
+<h1>给 eily 加密秘密</h1>
+<p class="note">本页只在你的浏览器本地运行，不发送任何数据。用 eily 的公钥加密，
+把生成的密文块发到聊天即可，明文不要发到聊天。</p>
+<label>秘密名（允许字母、数字、@、+、-、_、.）
+  <input id="name" autocomplete="off" placeholder="例如 service@example.com">
+</label>
+<label>秘密明文
+  <textarea id="secret" rows="4" autocomplete="off"></textarea>
+</label>
+<button id="go" type="button">加密</button>
+<button id="copy" type="button">复制密文块</button>
+<div id="out" aria-live="polite"></div>
+<script>
+const PUBLIC_KEY_SPKI_B64URL = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHre_RbC4y7dOlOugxRwfXnlxGl3kcBFEjMsemYK7CTgZ8z59lttU0kDpX5aeDX4eucepw22ZkGZTiXieDDyavg";
+const INFO = new TextEncoder().encode("alex-secret/v1");
+const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)))
+  .replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+const unb64url = (str) => Uint8Array.from(
+  atob(str.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
+
+async function encrypt(name, secret) {
+  const publicKey = await crypto.subtle.importKey(
+    "spki", unb64url(PUBLIC_KEY_SPKI_B64URL),
+    { name: "ECDH", namedCurve: "P-256" }, true, []);
+  const ephemeral = await crypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const shared = await crypto.subtle.deriveBits(
+    { name: "ECDH", public: publicKey }, ephemeral.privateKey, 256);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const hkdfKey = await crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]);
+  const aesKey = await crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt, info: INFO },
+    hkdfKey, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+  const ct = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: INFO },
+    aesKey, new TextEncoder().encode(secret));
+  const epk = await crypto.subtle.exportKey("spki", ephemeral.publicKey);
+  const payload = { name, v: 1, epk: b64url(epk), salt: b64url(salt), iv: b64url(iv), ct: b64url(ct) };
+  return "-----BEGIN ALEX SECRET-----\n" + JSON.stringify(payload) + "\n-----END ALEX SECRET-----";
+}
+
+document.getElementById("go").addEventListener("click", async () => {
+  const name = document.getElementById("name").value.trim();
+  const secret = document.getElementById("secret").value;
+  const out = document.getElementById("out");
+  if (!/^[A-Za-z0-9@+._-]+$/.test(name) || name.includes("..")) {
+    out.textContent = "秘密名不合法。";
+    return;
+  }
+  if (!secret) { out.textContent = "秘密明文为空。"; return; }
+  out.textContent = await encrypt(name, secret);
+});
+document.getElementById("copy").addEventListener("click", async () => {
+  const text = document.getElementById("out").textContent;
+  if (text.startsWith("-----BEGIN")) await navigator.clipboard.writeText(text);
+});
+</script>
+</body>
+</html>
